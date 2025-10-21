@@ -1,0 +1,479 @@
+#!/usr/bin/env python3
+"""
+DEVASC Comprehensive Ping Tool
+Program ping lengkap dengan berbagai opsi dan fitur troubleshooting
+Berdasarkan Lab Network Troubleshooting Tools
+"""
+
+import subprocess
+import sys
+import time
+import re
+import json
+from datetime import datetime
+import threading
+import os
+
+class DEVSACPingTool:
+    def __init__(self):
+        self.results = []
+        self.is_testing = False
+        self.host_history = []
+        
+    def clear_screen(self):
+        """Membersihkan layar"""
+        os.system('clear' if os.name == 'posix' else 'cls')
+    
+    def get_timestamp(self):
+        """Mendapatkan timestamp saat ini"""
+        return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    
+    def validate_host(self, host):
+        """Validasi format host"""
+        # Regex untuk IPv4, IPv6, dan hostname
+        ipv4_pattern = r'^(\d{1,3}\.){3}\d{1,3}$'
+        ipv6_pattern = r'^([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}$'
+        hostname_pattern = r'^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$'
+        
+        if re.match(ipv4_pattern, host) or re.match(ipv6_pattern, host) or re.match(hostname_pattern, host):
+            return True
+        return False
+    
+    def dns_lookup(self, host):
+        """Melakukan DNS lookup seperti nslookup"""
+        print(f"🔍 Melakukan DNS lookup untuk: {host}")
+        try:
+            result = subprocess.run(['nslookup', host], 
+                                  capture_output=True, text=True, timeout=10)
+            if result.returncode == 0:
+                lines = result.stdout.split('\n')
+                for line in lines:
+                    if 'Address:' in line and not '#' in line:
+                        print(f"   {line.strip()}")
+                return True
+            else:
+                print("   ❌ DNS lookup gagal")
+                return False
+        except subprocess.TimeoutExpired:
+            print("   ⏰ DNS lookup timeout")
+            return False
+        except Exception as e:
+            print(f"   ❌ Error DNS lookup: {e}")
+            return False
+    
+    def basic_ping(self, host, count=4):
+        """Ping dasar seperti ping command"""
+        print(f"\n🔄 Ping dasar ke {host} ({count} packets)...")
+        try:
+            cmd = ['ping', '-c', str(count), host]
+            process = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)
+            
+            # Tampilkan output real-time
+            while True:
+                output = process.stdout.readline()
+                if output == '' and process.poll() is not None:
+                    break
+                if output:
+                    print(f"   {output.strip()}")
+            
+            process.wait()
+            
+            if process.returncode == 0:
+                print("✅ Host dapat dijangkau")
+            else:
+                print("❌ Host tidak dapat dijangkau")
+                
+        except Exception as e:
+            print(f"❌ Error: {e}")
+    
+    def advanced_ping(self, host, count=10, interval=1, packet_size=64, timeout=5):
+        """Ping advanced dengan berbagai opsi"""
+        print(f"\n🎯 Ping lanjutan ke {host}")
+        print(f"   Paket: {count}, Ukuran: {packet_size} bytes, Timeout: {timeout}s")
+        
+        stats = {
+            'transmitted': 0,
+            'received': 0,
+            'lost': 0,
+            'times': [],
+            'start_time': time.time()
+        }
+        
+        try:
+            for i in range(count):
+                if not self.is_testing:
+                    break
+                    
+                stats['transmitted'] += 1
+                cmd = [
+                    'ping', '-c', '1', 
+                    '-s', str(packet_size),
+                    '-W', str(timeout),
+                    host
+                ]
+                
+                start_ping = time.time()
+                result = subprocess.run(cmd, capture_output=True, text=True)
+                end_ping = time.time()
+                
+                if result.returncode == 0:
+                    stats['received'] += 1
+                    # Extract time from ping output
+                    time_match = re.search(r'time=([\d.]+)\s*ms', result.stdout)
+                    if time_match:
+                        ping_time = float(time_match.group(1))
+                        stats['times'].append(ping_time)
+                        print(f"   📦 Paket {i+1}: {ping_time:.2f} ms")
+                    else:
+                        stats['times'].append((end_ping - start_ping) * 1000)
+                        print(f"   📦 Paket {i+1}: OK")
+                else:
+                    stats['lost'] += 1
+                    print(f"   💔 Paket {i+1}: Timeout")
+                
+                if i < count - 1:  # Don't sleep after last packet
+                    time.sleep(interval)
+                    
+            stats['end_time'] = time.time()
+            self.calculate_statistics(stats, host)
+            return stats
+            
+        except Exception as e:
+            print(f"❌ Error selama ping: {e}")
+            return None
+    
+    def flood_ping(self, host, duration=10):
+        """Flood ping test"""
+        print(f"\n🌊 Flood ping ke {host} selama {duration} detik...")
+        print("⚠️  Peringatan: Ini mungkin mempengaruhi jaringan!")
+        
+        confirm = input("Lanjutkan? (y/N): ")
+        if confirm.lower() != 'y':
+            return
+        
+        try:
+            cmd = ['ping', '-f', '-c', str(duration * 100), host]
+            process = subprocess.Popen(cmd, stdout=subprocess.PIPE, 
+                                     stderr=subprocess.PIPE, text=True)
+            
+            # Monitor progress
+            start_time = time.time()
+            while time.time() - start_time < duration and self.is_testing:
+                elapsed = time.time() - start_time
+                print(f"\r   Durasi: {elapsed:.1f}/{duration} detik", end='', flush=True)
+                time.sleep(0.1)
+            
+            if self.is_testing:
+                process.terminate()
+            process.wait()
+            
+            print("\n✅ Flood ping selesai")
+            
+        except Exception as e:
+            print(f"\n❌ Error flood ping: {e}")
+    
+    def parse_ping_output(self, output):
+        """Parse output ping command"""
+        lines = output.split('\n')
+        stats_line = None
+        
+        for line in lines:
+            if 'packets transmitted' in line:
+                stats_line = line
+                break
+            elif 'rtt min/avg/max/mdev' in line:
+                print(f"   📊 {line}")
+        
+        if stats_line:
+            print(f"   📈 {stats_line}")
+    
+    def calculate_statistics(self, stats, host):
+        """Hitung statistik ping"""
+        if not stats['times']:
+            print("   ❌ Tidak ada data untuk dianalisa")
+            return
+        
+        min_time = min(stats['times'])
+        max_time = max(stats['times'])
+        avg_time = sum(stats['times']) / len(stats['times'])
+        loss_percentage = (stats['lost'] / stats['transmitted']) * 100
+        
+        print(f"\n📊 STATISTIK PING - {host}")
+        print("=" * 40)
+        print(f"   Paket dikirim:    {stats['transmitted']}")
+        print(f"   Paket diterima:   {stats['received']}")
+        print(f"   Kehilangan paket: {loss_percentage:.1f}%")
+        print(f"   Waktu round-trip:")
+        print(f"     Minimum: {min_time:.2f} ms")
+        print(f"     Maksimum: {max_time:.2f} ms")
+        print(f"     Rata-rata: {avg_time:.2f} ms")
+        print(f"   Durasi test: {(stats['end_time'] - stats['start_time']):.2f} detik")
+        
+        # Simpan hasil
+        result = {
+            'host': host,
+            'timestamp': self.get_timestamp(),
+            'transmitted': stats['transmitted'],
+            'received': stats['received'],
+            'loss_percentage': loss_percentage,
+            'min_time': min_time,
+            'max_time': max_time,
+            'avg_time': avg_time
+        }
+        self.results.append(result)
+    
+    def continuous_ping(self, host, interval=2):
+        """Ping kontinu seperti ping tanpa count"""
+        print(f"\n🔁 Ping terus menerus ke {host} (Ctrl+C untuk berhenti)")
+        print("=" * 50)
+        
+        packet_count = 0
+        success_count = 0
+        times = []
+        
+        try:
+            while self.is_testing:
+                packet_count += 1
+                cmd = ['ping', '-c', '1', '-W', '3', host]
+                start_time = time.time()
+                
+                result = subprocess.run(cmd, capture_output=True, text=True)
+                
+                if result.returncode == 0:
+                    success_count += 1
+                    time_match = re.search(r'time=([\d.]+)\s*ms', result.stdout)
+                    if time_match:
+                        ping_time = float(time_match.group(1))
+                        times.append(ping_time)
+                        status = f"{ping_time:.2f} ms"
+                    else:
+                        status = "OK"
+                    
+                    print(f"   📦 {self.get_timestamp()} - {host} : {status}")
+                else:
+                    print(f"   💔 {self.get_timestamp()} - {host} : TIMEOUT")
+                
+                time.sleep(interval)
+                
+        except KeyboardInterrupt:
+            print(f"\n⏹️  Ping terus menerus dihentikan")
+            if packet_count > 0:
+                loss_percentage = ((packet_count - success_count) / packet_count) * 100
+                print(f"   Statistik: {success_count}/{packet_count} paket, "
+                      f"Kehilangan: {loss_percentage:.1f}%")
+    
+    def traceroute_test(self, host):
+        """Melakukan traceroute seperti di lab"""
+        print(f"\n🛣️  Traceroute ke {host}...")
+        try:
+            # Coba traceroute6 dulu untuk IPv6
+            if ':' in host:
+                cmd = ['traceroute6', host]
+            else:
+                cmd = ['traceroute', host]
+            
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            
+            if result.returncode == 0:
+                print("Hasil traceroute:")
+                print(result.stdout)
+            else:
+                print("❌ Traceroute gagal")
+                print(result.stderr)
+                
+        except subprocess.TimeoutExpired:
+            print("⏰ Traceroute timeout")
+        except FileNotFoundError:
+            print("❌ Tool traceroute tidak tersedia")
+        except Exception as e:
+            print(f"❌ Error traceroute: {e}")
+    
+    def network_diagnostics(self, host):
+        """Diagnostik jaringan lengkap"""
+        print(f"\n🔧 DIAGNOSTIK JARINGAN - {host}")
+        print("=" * 50)
+        
+        # 1. DNS Lookup
+        self.dns_lookup(host)
+        
+        # 2. Basic Ping
+        self.basic_ping(host)
+        
+        # 3. Traceroute
+        self.traceroute_test(host)
+        
+        # 4. Interface check
+        print(f"\n📡 Memeriksa interface jaringan...")
+        try:
+            result = subprocess.run(['ip', 'addr', 'show'], 
+                                  capture_output=True, text=True)
+            interfaces = []
+            for line in result.stdout.split('\n'):
+                if 'state UP' in line and 'lo' not in line:
+                    interface_match = re.search(r'^\d+:\s+(\w+):', line)
+                    if interface_match:
+                        interfaces.append(interface_match.group(1))
+            
+            if interfaces:
+                print(f"   Interface aktif: {', '.join(interfaces)}")
+            else:
+                print("   ❌ Tidak ada interface aktif")
+                
+        except Exception as e:
+            print(f"   ❌ Error memeriksa interface: {e}")
+    
+    def save_results(self, filename=None):
+        """Simpan hasil ping ke file"""
+        if not self.results:
+            print("❌ Tidak ada hasil untuk disimpan")
+            return
+            
+        if not filename:
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            filename = f"hasil_ping_{timestamp}.json"
+        
+        try:
+            with open(filename, 'w') as f:
+                json.dump(self.results, f, indent=2)
+            print(f"💾 Hasil disimpan ke: {filename}")
+        except Exception as e:
+            print(f"❌ Error menyimpan hasil: {e}")
+    
+    def show_history(self):
+        """Tampilkan history host"""
+        if not self.host_history:
+            print("📝 Tidak ada history host")
+            return
+        
+        print("\n📝 RIWAYAT HOST")
+        print("=" * 30)
+        for i, host in enumerate(set(self.host_history), 1):
+            print(f"   {i}. {host}")
+    
+    def main_menu(self):
+        """Menu utama dalam bahasa Indonesia"""
+        while True:
+            print("\n" + "="*60)
+            print("🚀 ALAT PING LENGKAP DEVASC")
+            print("="*60)
+            print("1. Ping Dasar (4 paket)")
+            print("2. Ping Lanjutan (paket kustom)")
+            print("3. Ping Terus Menerus")
+            print("4. Flood Ping (tes stres)")
+            print("5. Diagnostik Jaringan (tes lengkap)")
+            print("6. Traceroute")
+            print("7. Tampilkan Riwayat")
+            print("8. Simpan Hasil")
+            print("9. Keluar")
+            print("-"*60)
+            
+            try:
+                choice = input("Pilih opsi (1-9): ").strip()
+                
+                if choice == '9':
+                    print("👋 Keluar dari program...")
+                    print("💡 Tips: Gunakan command berikut untuk troubleshooting:")
+                    print("  - ip addr show")
+                    print("  - ping 8.8.8.8") 
+                    print("  - nslookup www.cisco.com")
+                    print("  - traceroute www.netacad.com")
+                    break
+                
+                if choice in ['1', '2', '3', '4', '5', '6']:
+                    host = input("Masukkan host/IP: ").strip()
+                    
+                    if not self.validate_host(host):
+                        print("❌ Format host tidak valid!")
+                        continue
+                    
+                    # Tambah ke history
+                    if host not in self.host_history:
+                        self.host_history.append(host)
+                    
+                    if choice == '1':
+                        self.basic_ping(host)
+                        
+                    elif choice == '2':
+                        try:
+                            count = int(input("Jumlah paket (default 10): ") or "10")
+                            interval = float(input("Interval detik (default 1): ") or "1")
+                            size = int(input("Ukuran paket bytes (default 64): ") or "64")
+                        except ValueError:
+                            print("❌ Input tidak valid, menggunakan default")
+                            count, interval, size = 10, 1, 64
+                        
+                        self.is_testing = True
+                        self.advanced_ping(host, count, interval, size)
+                        self.is_testing = False
+                        
+                    elif choice == '3':
+                        try:
+                            interval = float(input("Interval detik (default 2): ") or "2")
+                        except ValueError:
+                            interval = 2
+                        
+                        self.is_testing = True
+                        self.continuous_ping(host, interval)
+                        self.is_testing = False
+                        
+                    elif choice == '4':
+                        try:
+                            duration = int(input("Durasi detik (default 10): ") or "10")
+                        except ValueError:
+                            duration = 10
+                        
+                        self.is_testing = True
+                        self.flood_ping(host, duration)
+                        self.is_testing = False
+                        
+                    elif choice == '5':
+                        self.network_diagnostics(host)
+                        
+                    elif choice == '6':
+                        self.traceroute_test(host)
+                
+                elif choice == '7':
+                    self.show_history()
+                    
+                elif choice == '8':
+                    if self.results:
+                        filename = input("Nama file (opsional): ").strip()
+                        self.save_results(filename if filename else None)
+                    else:
+                        print("❌ Tidak ada hasil untuk disimpan")
+                
+                else:
+                    print("❌ Pilihan tidak valid")
+                    
+            except KeyboardInterrupt:
+                print("\n\n⏹️  Program dihentikan oleh pengguna")
+                break
+            except Exception as e:
+                print(f"❌ Error: {e}")
+
+def main():
+    """Main function"""
+    import os
+    
+    # Check environment
+    print("🔍 Memeriksa environment DEVASC...")
+    try:
+        # Check if we're in Linux environment
+        result = subprocess.run(['uname'], capture_output=True, text=True)
+        if 'Linux' in result.stdout:
+            print("✅ Environment Linux terdeteksi")
+        else:
+            print("⚠️  Environment bukan Linux")
+    except:
+        print("⚠️  Tidak dapat memverifikasi environment")
+    
+    # Create and run tool
+    tool = DEVSACPingTool()
+    
+    try:
+        tool.main_menu()
+    except KeyboardInterrupt:
+        print("\n👋 Program dihentikan")
+
+if __name__ == "__main__":
+    main()
